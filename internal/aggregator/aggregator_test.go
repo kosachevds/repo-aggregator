@@ -1,9 +1,12 @@
 package aggregator
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -64,6 +67,77 @@ func TestGetGithubRepoInfo(t *testing.T) {
 	}
 	if got.DefaultBranch != "main" {
 		t.Errorf("DefaultBranch = %q, want %q", got.DefaultBranch, "main")
+	}
+}
+
+func TestGetRepoInfoRunsRequestsInParallel(t *testing.T) {
+	urls := []string{
+		"https://github.com/acme/alpha",
+		"https://github.com/acme/bravo",
+		"https://github.com/acme/charlie",
+	}
+
+	urlsCount := len(urls)
+	t.Setenv("REPO_AGGREGATOR_PARALLEL_LIMIT", strconv.Itoa(urlsCount))
+
+	originalClient := http.DefaultClient
+	t.Cleanup(func() {
+		http.DefaultClient = originalClient
+	})
+
+	started := make(chan struct{}, urlsCount)
+	allow := make(chan struct{})
+	http.DefaultClient = &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			started <- struct{}{}
+			<-allow
+
+			repoName := strings.TrimPrefix(req.URL.Path, "/repos/acme/")
+			body := fmt.Appendf(nil, `{"name":%q,"full_name":"acme/%s"}`, repoName, repoName)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Body:       io.NopCloser(bytes.NewReader(body)),
+				Header:     make(http.Header),
+				Request:    req,
+			}, nil
+		}),
+	}
+
+	done := make(chan struct{})
+	var results []RepoInfo
+	var err error
+	go func() {
+		results, err = GetRepoInfo(
+			context.Background(),
+		)
+		close(done)
+	}()
+
+	for range urlsCount {
+		select {
+		case <-started:
+			continue
+		case <-t.Context().Done():
+			t.Fatal("test context is done")
+		case <-done:
+			close(allow)
+			t.Fatal("requests did not run concurrently")
+		}
+	}
+
+	close(allow)
+	select {
+	case <-done:
+	case <-t.Context().Done():
+		t.Fatal("GetRepoInfo did not finish")
+	}
+
+	if err != nil {
+		t.Fatalf("GetRepoInfo() error = %v", err)
+	}
+	if len(results) != urlsCount {
+		t.Fatalf("GetRepoInfo() returned %d results, want %d", len(results), urlsCount)
 	}
 }
 
