@@ -12,6 +12,7 @@ import (
 func main() {
 	if len(os.Args) < 2 {
 		fmt.Println("not enough arguments")
+		return
 	}
 	urls := os.Args[1:]
 

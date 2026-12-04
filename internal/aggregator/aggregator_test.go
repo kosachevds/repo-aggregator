@@ -110,6 +110,7 @@ func TestGetRepoInfoRunsRequestsInParallel(t *testing.T) {
 	go func() {
 		results, err = GetRepoInfo(
 			context.Background(),
+			urls...,
 		)
 		close(done)
 	}()
